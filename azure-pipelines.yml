@@ -1,0 +1,115 @@
+trigger:
+- main
+
+stages:
+
+# ============================
+#        BUILD STAGE
+# ============================
+- stage: Build
+  displayName: "Build React App"
+  jobs:
+  - job: Build
+    pool:
+      name: "login-page-pool"
+
+    steps:
+    - task: Npm@1
+      displayName: "Install Dependencies"
+      inputs:
+        command: 'install'
+
+    - task: Npm@1
+      displayName: "Build React App"
+      inputs:
+        command: 'custom'
+        customCommand: 'run build'
+
+    - task: ArchiveFiles@2
+      displayName: "Zip Build Output"
+      inputs:
+        rootFolderOrFile: 'dist'
+        includeRootFolder: false
+        archiveType: 'zip'
+        archiveFile: '$(Build.ArtifactStagingDirectory)/react.zip'
+        replaceExistingArchive: true
+
+    - task: PublishBuildArtifacts@1
+      displayName: "Publish Artifact"
+      inputs:
+        PathtoPublish: '$(Build.ArtifactStagingDirectory)/react.zip'
+        ArtifactName: 'drop'
+        publishLocation: 'Container'
+
+
+# ============================
+#    BLUE DEPLOY (STAGING)
+# ============================
+- stage: Deploy_Staging
+  displayName: "Deploy to Staging Slot (BLUE)"
+  dependsOn: Build
+  jobs:
+
+  - deployment: DeployBlue
+    displayName: "Deploy to Staging Environment"
+    environment: staging       # This triggers pre-deployment approval
+    pool:
+      name: "login-page-pool"
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - task: DownloadBuildArtifacts@1
+            displayName: "Download Build Artifacts"
+            inputs:
+              buildType: 'current'
+              downloadType: 'single'
+              artifactName: 'drop'
+              downloadPath: '$(System.ArtifactsDirectory)'
+
+          - task: AzureRmWebAppDeployment@5
+            displayName: "Deploy ZIP to Staging Slot"
+            inputs:
+              ConnectionType: 'AzureRM'
+              azureSubscription: 'pranav-service-connection'   # <===== UPDATED
+              appType: 'webAppLinux'
+              WebAppName: 'pranav-login-page'
+              ResourceGroupName: 'pranav-rg'
+              deployToSlotOrASE: true
+              SlotName: 'staging'
+              packageForLinux: '$(System.ArtifactsDirectory)/drop/react.zip'
+              RuntimeStack: 'NODE|22-lts'
+              StartupCommand: 'pm2 serve /home/site/wwwroot --no-daemon --spa'
+              DeploymentTypeLinux: 'oneDeploy'
+
+
+# ============================
+#     GREEN DEPLOY (PROD)
+# ============================
+- stage: Deploy_Production
+  displayName: "Swap Staging → Production (GREEN)"
+  dependsOn: Deploy_Staging
+  jobs:
+
+  - deployment: Swap
+    displayName: "Swap Slot to Production Environment"
+    environment: production    # Prod approval triggered here
+    pool:
+      name: "login-page-pool"
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - task: AzureAppServiceManage@0
+            displayName: "Swap staging → production"
+            inputs:
+              azureSubscription: 'pranav-service-connection'   # <===== UPDATED
+              Action: 'Swap Slots'
+              WebAppName: 'pranav-login-page'
+              ResourceGroupName: 'pranav-rg'
+              SourceSlot: 'staging'
+              TargetSlot: 'production'
